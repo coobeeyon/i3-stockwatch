@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright (c) 2025 Coobeeyon Development Limited
+# Licensed under the MIT License. See LICENSE file in the project root.
+
 import argparse
 import json
 import os
