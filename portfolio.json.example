@@ -1,0 +1,8 @@
+{
+  "base_currency": "USD",
+  "positions": [
+    { "symbol": "AAPL", "shares": 10 },
+    { "symbol": "MSFT", "shares": 5 },
+    { "symbol": "GOOGL", "shares": 2 }
+  ]
+}
