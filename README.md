@@ -109,6 +109,10 @@ This will show:
 
 - The script uses the current FX rate for both current and previous values, so FX rate changes don't affect the daily delta (only stock price movements do)
 
+## Credits
+
+Developed with assistance from [Warp Terminal](https://www.warp.dev/) AI features.
+
 ## License
 
 MIT License
