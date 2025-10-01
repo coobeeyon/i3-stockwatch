@@ -9,6 +9,7 @@ A simple Polybar module that shows your portfolio total value, daily percent cha
 - 📈 Shows daily change vs. previous close (% and absolute)
 - 🎨 Color-coded arrows (green ▲ up, red ▼ down)
 - 🔧 Configurable refresh interval
+- 🔄 Optional cycling mode to rotate through individual positions
 - 🐛 Debug mode for troubleshooting
 
 ## Files
@@ -46,6 +47,7 @@ Notes:
 
 ## Test run (fish)
 
+### Total portfolio view (default)
 ```fish path=null start=null
 ./stockwatch.py --config ./portfolio.json
 ```
@@ -56,22 +58,48 @@ You should see output like:
 %{F#a3be8c}▲ $12,345.67 (+0.85%, +$104.56)%{F-}
 ```
 
+### Cycling through positions
+```fish path=null start=null
+./stockwatch.py --config ./portfolio.json --cycle
+```
+
+This cycles through each position, showing one at a time:
+
+```text path=null start=null
+%{F#a3be8c}[AAPL] ▲ $1,850.50 (+1.2%, +$22.10)%{F-}
+```
+
+Each time the script runs, it shows the next position in your portfolio.
+
 ## Add to Polybar
 
-1) Include the module in your Polybar config. Either copy the contents of `stockwatch.module.ini` into your config, or reference it. Minimal snippet:
+1) Include the module in your Polybar config. Either copy the contents of `stockwatch.module.ini` into your config, or reference it. Minimal snippet (update paths to match your installation):
 
-```ini path=/path/to/i3-stockwatch/stockwatch.module.ini start=1
+**Total portfolio view:**
+```ini path=null start=null
 [module/stockwatch]
 type = custom/script
 exec = /path/to/i3-stockwatch/stockwatch.py --config /path/to/i3-stockwatch/portfolio.json
 interval = 60
 ```
 
-2) Add `stockwatch` to your bar's module list, e.g.:
+**Cycling through positions:**
+```ini path=null start=null
+[module/stockwatch-cycle]
+type = custom/script
+exec = /path/to/i3-stockwatch/stockwatch.py --config /path/to/i3-stockwatch/portfolio.json --cycle
+interval = 5
+```
+
+With cycling mode, use a shorter interval (e.g., 5 seconds) so positions rotate through regularly.
+
+2) Add the module(s) to your bar's module list, e.g.:
 
 ```ini path=null start=null
-modules-right = stockwatch
+modules-right = stockwatch stockwatch-cycle
 ```
+
+You can use both modes simultaneously, or just one.
 
 3) Reload Polybar.
 
@@ -104,6 +132,14 @@ This will show:
 - **Value seems too low**: Check debug output to verify FX rates are correct
 - **Missing symbols**: Run with `--debug` to see which quotes failed to fetch
 - **Stale data**: Yahoo Finance may have delays; increase the `interval` in polybar config
+
+### Cycling Mode
+
+When using `--cycle`, the script:
+- Maintains state in `~/.cache/stockwatch-cycle-*.state` (one state file per portfolio config)
+- Rotates through positions on each invocation
+- Shows format: `[SYMBOL] ▲ $X,XXX.XX (+X.XX%, +$XX.XX)`
+- Automatically wraps back to the first position after showing all
 
 ### Known Issues
 

@@ -9,7 +9,7 @@ import sys
 import urllib.parse
 import urllib.request
 import urllib.error
-from typing import Dict, Any, List, Tuple, Set
+from typing import Dict, Any, List, Tuple, Set, Optional
 
 YAHOO_ENDPOINT = "https://query1.finance.yahoo.com/v7/finance/quote"
 
@@ -174,6 +174,61 @@ def fetch_fx_pairs(pairs: List[Tuple[str, str]]) -> Dict[Tuple[str, str], float]
     return rates
 
 
+def compute_position_details(positions: List[Dict[str, Any]], quotes: Dict[str, Dict[str, Any]], base_currency: str, fx_rates: Dict[Tuple[str, str], float]) -> List[Dict[str, Any]]:
+    """Compute detailed info for each position. Returns list of dicts with position data."""
+    def rate(from_ccy: str, to_ccy: str) -> float:
+        from_ccy = from_ccy.upper()
+        to_ccy = to_ccy.upper()
+        if from_ccy == to_ccy:
+            return 1.0
+        r = fx_rates.get((from_ccy, to_ccy))
+        try:
+            return float(r) if r not in (None, 0) else 1.0
+        except Exception:
+            return 1.0
+    
+    details = []
+    for p in positions:
+        sym = p["symbol"]
+        shares = float(p["shares"])
+        q = quotes.get(sym)
+        if not q:
+            continue
+        cur = (q.get("currency") or "USD").upper()
+        price = q.get("regularMarketPrice")
+        prev = q.get("regularMarketPreviousClose")
+        if price is None:
+            price = q.get("postMarketPrice") or q.get("preMarketPrice") or 0.0
+        if prev is None:
+            prev = q.get("previousClose") or 0.0
+        try:
+            price = float(price)
+            prev = float(prev)
+        except Exception:
+            continue
+        
+        fx_rate = rate(cur, base_currency)
+        value_now = shares * price * fx_rate
+        value_prev = shares * prev * fx_rate
+        abs_change = value_now - value_prev
+        pct_change = (abs_change / value_prev * 100.0) if value_prev > 0 else 0.0
+        
+        details.append({
+            "symbol": sym,
+            "shares": shares,
+            "price": price,
+            "prev_price": prev,
+            "currency": cur,
+            "fx_rate": fx_rate,
+            "value_now": value_now,
+            "value_prev": value_prev,
+            "abs_change": abs_change,
+            "pct_change": pct_change,
+        })
+    
+    return details
+
+
 def compute_totals(positions: List[Dict[str, Any]], quotes: Dict[str, Dict[str, Any]], base_currency: str, debug: bool = False) -> Tuple[float, float, float, List[str]]:
     # Determine needed FX pairs
     currencies: Set[str] = set()
@@ -273,12 +328,61 @@ def build_output(total_now: float, abs_change: float, pct_change: float, base_cu
     return f"%{{F{color}}}{arrow} {total_str} ({pct_str}, {sign}{abs_str})%{{F-}}"
 
 
+def build_position_output(pos: Dict[str, Any], base_currency: str, colors: Dict[str, str]) -> str:
+    """Build output string for a single position."""
+    abs_change = pos["abs_change"]
+    pct_change = pos["pct_change"]
+    
+    if abs_change > 1e-9:
+        color = colors["up"]
+        arrow = "▲"
+    elif abs_change < -1e-9:
+        color = colors["down"]
+        arrow = "▼"
+    else:
+        color = colors["neutral"]
+        arrow = "▪"
+    
+    value_str = fmt_currency(pos["value_now"], base_currency)
+    abs_str = fmt_currency(abs(abs_change), base_currency)
+    sign = "+" if abs_change >= 0 else "-"
+    pct_str = f"{pct_change:+.2f}%"
+    
+    # Format: [SYMBOL] ▲ $X,XXX.XX (+X.XX%, +$XX.XX)
+    return f"%{{F{color}}}[{pos['symbol']}] {arrow} {value_str} ({pct_str}, {sign}{abs_str})%{{F-}}"
+
+
+def get_cycle_state_file(config_path: str) -> str:
+    """Get path to cycle state file based on config file location."""
+    import hashlib
+    # Use hash of config path to create unique state file per portfolio
+    config_hash = hashlib.md5(os.path.abspath(config_path).encode()).hexdigest()[:8]
+    return os.path.join(os.path.expanduser("~/.cache"), f"stockwatch-cycle-{config_hash}.state")
+
+
+def read_cycle_index(state_file: str) -> int:
+    """Read the current cycle index from state file."""
+    try:
+        with open(state_file, "r") as f:
+            return int(f.read().strip())
+    except (FileNotFoundError, ValueError):
+        return 0
+
+
+def write_cycle_index(state_file: str, index: int) -> None:
+    """Write the cycle index to state file."""
+    os.makedirs(os.path.dirname(state_file), exist_ok=True)
+    with open(state_file, "w") as f:
+        f.write(str(index))
+
+
 def main():
     parser = argparse.ArgumentParser(description="Polybar Stockwatch: show portfolio total and daily change")
     parser.add_argument("--config", default=os.environ.get("STOCKWATCH_CONFIG", "./portfolio.json"), help="Path to portfolio JSON file")
     parser.add_argument("--color-up", default=DEFAULT_COLORS["up"], help="Hex color for up move")
     parser.add_argument("--color-down", default=DEFAULT_COLORS["down"], help="Hex color for down move")
     parser.add_argument("--color-neutral", default=DEFAULT_COLORS["neutral"], help="Hex color for no change")
+    parser.add_argument("--cycle", action="store_true", help="Cycle through individual positions instead of showing total")
     parser.add_argument("--debug", action="store_true", help="Enable debug output to stderr")
     args = parser.parse_args()
 
@@ -292,13 +396,53 @@ def main():
         for q in quotes.values():
             if not q.get("currency"):
                 q["currency"] = (q.get("currency") or "USD")
-        total_now, abs_change, pct_change, missing = compute_totals(positions, quotes, base_currency, args.debug)
+        
         colors = {"up": args.color_up, "down": args.color_down, "neutral": args.color_neutral}
-        out = build_output(total_now, abs_change, pct_change, base_currency, colors)
-        print(out)
-        # If any symbols missing, write a note to stderr for debugging
-        if missing:
-            print(f"Missing quote data for: {', '.join(missing)}", file=sys.stderr)
+        
+        if args.cycle:
+            # Cycling mode: show one position at a time
+            # First, get FX rates
+            currencies: Set[str] = set()
+            for q in quotes.values():
+                c = (q.get("currency") or "USD").upper()
+                currencies.add(c)
+            needed = [(c, base_currency) for c in currencies if c != base_currency]
+            fx = fetch_fx_pairs(needed)
+            
+            # Compute all position details
+            pos_details = compute_position_details(positions, quotes, base_currency, fx)
+            
+            if not pos_details:
+                print(f"%{{F{colors['neutral']}}}▪ No data%{{F-}}")
+                sys.exit(0)
+            
+            # Get cycle state
+            state_file = get_cycle_state_file(args.config)
+            cycle_index = read_cycle_index(state_file)
+            
+            # Wrap around if needed
+            if cycle_index >= len(pos_details):
+                cycle_index = 0
+            
+            # Output this position
+            current_pos = pos_details[cycle_index]
+            out = build_position_output(current_pos, base_currency, colors)
+            print(out)
+            
+            # Increment for next time
+            next_index = (cycle_index + 1) % len(pos_details)
+            write_cycle_index(state_file, next_index)
+            
+            if args.debug:
+                print(f"Showing position {cycle_index + 1}/{len(pos_details)}: {current_pos['symbol']}", file=sys.stderr)
+        else:
+            # Total mode: show portfolio total
+            total_now, abs_change, pct_change, missing = compute_totals(positions, quotes, base_currency, args.debug)
+            out = build_output(total_now, abs_change, pct_change, base_currency, colors)
+            print(out)
+            # If any symbols missing, write a note to stderr for debugging
+            if missing:
+                print(f"Missing quote data for: {', '.join(missing)}", file=sys.stderr)
     except Exception as e:
         # Fail gracefully: produce a neutral output so the bar doesn't break
         msg = f"Error: {e}"
