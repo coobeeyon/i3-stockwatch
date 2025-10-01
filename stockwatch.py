@@ -17,6 +17,9 @@ DEFAULT_COLORS = {
     "up": "#a3be8c",       # green
     "down": "#bf616a",     # red
     "neutral": "#c0caf5",  # light blue/neutral
+    "up_muted": "#7a9a7a",       # desaturated green
+    "down_muted": "#9a7a7a",     # desaturated red
+    "neutral_muted": "#8a8a9a",  # desaturated neutral
 }
 
 CURRENCY_SYMBOL = {
@@ -28,14 +31,21 @@ CURRENCY_SYMBOL = {
 }
 
 
-def load_portfolio(path: str) -> Dict[str, Any]:
+def load_config(path: str) -> Dict[str, Any]:
+    """Load config file with portfolio and display settings.
+    
+    Returns dict with:
+      - base_currency: str
+      - positions: List[Dict]
+      - display: Dict with 'cycle' (bool) and 'colors' (Dict)
+    """
     with open(path, "r", encoding="utf-8") as f:
         data = json.load(f)
     if not isinstance(data, dict) or "positions" not in data:
-        raise ValueError("Invalid portfolio.json: expected object with 'positions' key")
+        raise ValueError("Invalid config: expected object with 'positions' key")
     positions = data.get("positions", [])
     if not isinstance(positions, list) or not positions:
-        raise ValueError("portfolio.json 'positions' must be a non-empty array")
+        raise ValueError("config 'positions' must be a non-empty array")
     # Normalize symbols and validate shares
     norm_positions = []
     for p in positions:
@@ -51,10 +61,48 @@ def load_portfolio(path: str) -> Dict[str, Any]:
             continue  # ignore zero or negative
         norm_positions.append({"symbol": sym, "shares": shares})
     if not norm_positions:
-        raise ValueError("No valid positions in portfolio.json")
+        raise ValueError("No valid positions in config")
     # Prefer base_currency if provided, otherwise fallback to legacy 'currency'
     base_currency = str(data.get("base_currency") or data.get("currency", "USD")).upper()
-    return {"base_currency": base_currency, "positions": norm_positions}
+    
+    # Load display settings with defaults
+    display = data.get("display", {})
+    if not isinstance(display, dict):
+        display = {}
+    
+    cycle = display.get("cycle", False)
+    colors = display.get("colors", {})
+    if not isinstance(colors, dict):
+        colors = {}
+    
+    # Load field widths with defaults
+    field_widths = display.get("field_widths", {})
+    if not isinstance(field_widths, dict):
+        field_widths = {}
+    
+    # Merge with defaults
+    display_config = {
+        "cycle": bool(cycle),
+        "colors": {
+            "up": colors.get("up", DEFAULT_COLORS["up"]),
+            "down": colors.get("down", DEFAULT_COLORS["down"]),
+            "neutral": colors.get("neutral", DEFAULT_COLORS["neutral"]),
+            "up_muted": colors.get("up_muted", DEFAULT_COLORS["up_muted"]),
+            "down_muted": colors.get("down_muted", DEFAULT_COLORS["down_muted"]),
+            "neutral_muted": colors.get("neutral_muted", DEFAULT_COLORS["neutral_muted"]),
+        },
+        "field_widths": {
+            "value": int(field_widths.get("value", 13)),
+            "percent": int(field_widths.get("percent", 7)),
+            "abs_change": int(field_widths.get("abs_change", 10)),
+        }
+    }
+    
+    return {
+        "base_currency": base_currency,
+        "positions": norm_positions,
+        "display": display_config
+    }
 
 
 def fetch_quotes(symbols: List[str]) -> Dict[str, Dict[str, Any]]:
@@ -328,8 +376,18 @@ def build_output(total_now: float, abs_change: float, pct_change: float, base_cu
     return f"%{{F{color}}}{arrow} {total_str} ({pct_str}, {sign}{abs_str})%{{F-}}"
 
 
-def build_position_output(pos: Dict[str, Any], base_currency: str, colors: Dict[str, str]) -> str:
-    """Build output string for a single position."""
+def build_position_output(pos: Dict[str, Any], base_currency: str, colors: Dict[str, str], max_symbol_len: int = 8, field_widths: Dict[str, int] = None) -> str:
+    """Build output string for a single position with fixed-width formatting.
+    
+    Args:
+        pos: Position details dict
+        base_currency: Base currency code
+        colors: Color scheme dict
+        max_symbol_len: Maximum symbol length for fixed-width formatting
+        field_widths: Optional dict with 'value', 'percent', 'abs_change' widths
+    """
+    if field_widths is None:
+        field_widths = {"value": 13, "percent": 7, "abs_change": 10}
     abs_change = pos["abs_change"]
     pct_change = pos["pct_change"]
     
@@ -343,13 +401,34 @@ def build_position_output(pos: Dict[str, Any], base_currency: str, colors: Dict[
         color = colors["neutral"]
         arrow = "▪"
     
-    value_str = fmt_currency(pos["value_now"], base_currency)
-    abs_str = fmt_currency(abs(abs_change), base_currency)
-    sign = "+" if abs_change >= 0 else "-"
-    pct_str = f"{pct_change:+.2f}%"
+    # Fixed-width formatting to prevent layout shifts
+    symbol = pos["symbol"]
+    currency_sym = CURRENCY_SYMBOL.get(base_currency.upper(), "$")
     
-    # Format: [SYMBOL] ▲ $X,XXX.XX (+X.XX%, +$XX.XX)
-    return f"%{{F{color}}}[{pos['symbol']}] {arrow} {value_str} ({pct_str}, {sign}{abs_str})%{{F-}}"
+    # Format with fixed widths from config
+    # Symbol: right-aligned, max_symbol_len chars (bold via %{T-} polybar formatting)
+    # Value: includes currency symbol, right-aligned
+    # Percent: includes sign, right-aligned
+    # Abs change: includes sign and currency, right-aligned
+    symbol_str = f"{symbol:>{max_symbol_len}}"
+    value_str = f"{currency_sym}{pos['value_now']:,.2f}"
+    value_str = f"{value_str:>{field_widths['value']}}"
+    pct_str = f"{pct_change:+.2f}%"
+    pct_str = f"{pct_str:>{field_widths['percent']}}"
+    sign = "+" if abs_change >= 0 else "-"
+    abs_str = f"{sign}{currency_sym}{abs(abs_change):.2f}"
+    abs_str = f"{abs_str:>{field_widths['abs_change']}}"
+    
+    # Format: 📈 %{T4}%{u}SYMBOL%{u-}%{T-} ▲ $XXX,XXX.XX ( +XX.XX%,   +$XX,XXX.XX)
+    # %{T4} = switch to larger bold font (font-3), %{u}/%{u-} = underline on/off
+    # Symbol and arrow are vibrant, values are desaturated versions of the same color
+    if abs_change > 1e-9:
+        value_color = colors.get("up_muted", "#7a9a7a")
+    elif abs_change < -1e-9:
+        value_color = colors.get("down_muted", "#9a7a7a")
+    else:
+        value_color = colors.get("neutral_muted", "#8a8a9a")
+    return f"📈 %{{F{color}}}%{{T4}}%{{u}}{symbol_str}%{{u-}}%{{T-}} {arrow}%{{F-}} %{{F{value_color}}}{value_str} ({pct_str}, {abs_str})%{{F-}}"
 
 
 def get_cycle_state_file(config_path: str) -> str:
@@ -378,18 +457,21 @@ def write_cycle_index(state_file: str, index: int) -> None:
 
 def main():
     parser = argparse.ArgumentParser(description="Polybar Stockwatch: show portfolio total and daily change")
-    parser.add_argument("--config", default=os.environ.get("STOCKWATCH_CONFIG", "./portfolio.json"), help="Path to portfolio JSON file")
-    parser.add_argument("--color-up", default=DEFAULT_COLORS["up"], help="Hex color for up move")
-    parser.add_argument("--color-down", default=DEFAULT_COLORS["down"], help="Hex color for down move")
-    parser.add_argument("--color-neutral", default=DEFAULT_COLORS["neutral"], help="Hex color for no change")
-    parser.add_argument("--cycle", action="store_true", help="Cycle through individual positions instead of showing total")
+    parser.add_argument("--config", default=os.environ.get("STOCKWATCH_CONFIG", "./config.json"), help="Path to config JSON file")
+    parser.add_argument("--color-up", default=None, help="Hex color for up move (overrides config)")
+    parser.add_argument("--color-down", default=None, help="Hex color for down move (overrides config)")
+    parser.add_argument("--color-neutral", default=None, help="Hex color for no change (overrides config)")
+    parser.add_argument("--cycle", action="store_true", default=None, help="Cycle through individual positions (overrides config)")
+    parser.add_argument("--no-cycle", action="store_true", help="Show total portfolio (overrides config)")
     parser.add_argument("--debug", action="store_true", help="Enable debug output to stderr")
     args = parser.parse_args()
 
     try:
-        portfolio = load_portfolio(args.config)
-        positions = portfolio["positions"]
-        base_currency = portfolio.get("base_currency", "USD").upper()
+        config = load_config(args.config)
+        positions = config["positions"]
+        base_currency = config.get("base_currency", "USD").upper()
+        display = config["display"]
+        
         symbols = sorted({p["symbol"].upper() for p in positions})
         quotes = fetch_quotes(symbols)
         # Ensure we have currency on v7 results too
@@ -397,10 +479,29 @@ def main():
             if not q.get("currency"):
                 q["currency"] = (q.get("currency") or "USD")
         
-        colors = {"up": args.color_up, "down": args.color_down, "neutral": args.color_neutral}
+        # CLI args override config: colors
+        colors = {
+            "up": args.color_up if args.color_up is not None else display["colors"]["up"],
+            "down": args.color_down if args.color_down is not None else display["colors"]["down"],
+            "neutral": args.color_neutral if args.color_neutral is not None else display["colors"]["neutral"],
+            "up_muted": display["colors"]["up_muted"],
+            "down_muted": display["colors"]["down_muted"],
+            "neutral_muted": display["colors"]["neutral_muted"],
+        }
         
-        if args.cycle:
-            # Cycling mode: show one position at a time
+        # Get field widths from config
+        field_widths = display["field_widths"]
+        
+        # CLI args override config: cycle mode
+        if args.no_cycle:
+            cycle_mode = False
+        elif args.cycle:
+            cycle_mode = True
+        else:
+            cycle_mode = display["cycle"]
+        
+        if cycle_mode:
+            # Cycling mode: show one position at a time, plus total
             # First, get FX rates
             currencies: Set[str] = set()
             for q in quotes.values():
@@ -416,25 +517,46 @@ def main():
                 print(f"%{{F{colors['neutral']}}}▪ No data%{{F-}}")
                 sys.exit(0)
             
+            # Calculate portfolio total
+            total_now = sum(p["value_now"] for p in pos_details)
+            total_prev = sum(p["value_prev"] for p in pos_details)
+            total_abs_change = total_now - total_prev
+            total_pct_change = (total_abs_change / total_prev * 100.0) if total_prev > 0 else 0.0
+            
+            # Add total as a pseudo-position at the end
+            total_item = {
+                "symbol": "TOTAL",
+                "value_now": total_now,
+                "value_prev": total_prev,
+                "abs_change": total_abs_change,
+                "pct_change": total_pct_change,
+            }
+            
+            # Combine positions with total
+            all_items = pos_details + [total_item]
+            
+            # Calculate max symbol length for fixed-width formatting (including TOTAL)
+            max_symbol_len = max(len(item["symbol"]) for item in all_items)
+            
             # Get cycle state
             state_file = get_cycle_state_file(args.config)
             cycle_index = read_cycle_index(state_file)
             
             # Wrap around if needed
-            if cycle_index >= len(pos_details):
+            if cycle_index >= len(all_items):
                 cycle_index = 0
             
-            # Output this position
-            current_pos = pos_details[cycle_index]
-            out = build_position_output(current_pos, base_currency, colors)
+            # Output this item
+            current_item = all_items[cycle_index]
+            out = build_position_output(current_item, base_currency, colors, max_symbol_len, field_widths)
             print(out)
             
             # Increment for next time
-            next_index = (cycle_index + 1) % len(pos_details)
+            next_index = (cycle_index + 1) % len(all_items)
             write_cycle_index(state_file, next_index)
             
             if args.debug:
-                print(f"Showing position {cycle_index + 1}/{len(pos_details)}: {current_pos['symbol']}", file=sys.stderr)
+                print(f"Showing item {cycle_index + 1}/{len(all_items)}: {current_item['symbol']}", file=sys.stderr)
         else:
             # Total mode: show portfolio total
             total_now, abs_change, pct_change, missing = compute_totals(positions, quotes, base_currency, args.debug)
@@ -446,8 +568,9 @@ def main():
     except Exception as e:
         # Fail gracefully: produce a neutral output so the bar doesn't break
         msg = f"Error: {e}"
-        colors = {"up": args.color_up, "down": args.color_down, "neutral": args.color_neutral}
-        print(f"%{{F{colors['neutral']}}}▪ N/A%{{F-}}")
+        # Use defaults if config failed to load
+        neutral_color = DEFAULT_COLORS["neutral"]
+        print(f"%{{F{neutral_color}}}▪ N/A%{{F-}}")
         print(msg, file=sys.stderr)
         sys.exit(0)
 
