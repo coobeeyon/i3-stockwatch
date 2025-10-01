@@ -1,0 +1,24 @@
+{
+  "base_currency": "USD",
+  "positions": [
+    { "symbol": "AAPL", "shares": 10 },
+    { "symbol": "MSFT", "shares": 5 },
+    { "symbol": "GOOGL", "shares": 2 }
+  ],
+  "display": {
+    "cycle": false,
+    "colors": {
+      "up": "#a3be8c",
+      "down": "#bf616a",
+      "neutral": "#c0caf5",
+      "up_muted": "#7a9a7a",
+      "down_muted": "#9a7a7a",
+      "neutral_muted": "#8a8a9a"
+    },
+    "field_widths": {
+      "value": 13,
+      "percent": 7,
+      "abs_change": 10
+    }
+  }
+}
