@@ -222,18 +222,24 @@ def fetch_fx_pairs(pairs: List[Tuple[str, str]]) -> Dict[Tuple[str, str], float]
     return rates
 
 
+def resolve_fx_rate(from_ccy: str, to_ccy: str, fx_rates: Dict[Tuple[str, str], float]) -> Optional[float]:
+    """Return a valid conversion rate, or None when a required FX quote is missing."""
+    from_ccy = from_ccy.upper()
+    to_ccy = to_ccy.upper()
+    if from_ccy == to_ccy:
+        return 1.0
+    r = fx_rates.get((from_ccy, to_ccy))
+    try:
+        rate = float(r) if r is not None else None
+    except Exception:
+        return None
+    if rate is None or rate <= 0:
+        return None
+    return rate
+
+
 def compute_position_details(positions: List[Dict[str, Any]], quotes: Dict[str, Dict[str, Any]], base_currency: str, fx_rates: Dict[Tuple[str, str], float]) -> List[Dict[str, Any]]:
     """Compute detailed info for each position. Returns list of dicts with position data."""
-    def rate(from_ccy: str, to_ccy: str) -> float:
-        from_ccy = from_ccy.upper()
-        to_ccy = to_ccy.upper()
-        if from_ccy == to_ccy:
-            return 1.0
-        r = fx_rates.get((from_ccy, to_ccy))
-        try:
-            return float(r) if r not in (None, 0) else 1.0
-        except Exception:
-            return 1.0
     
     details = []
     for p in positions:
@@ -255,7 +261,9 @@ def compute_position_details(positions: List[Dict[str, Any]], quotes: Dict[str, 
         except Exception:
             continue
         
-        fx_rate = rate(cur, base_currency)
+        fx_rate = resolve_fx_rate(cur, base_currency, fx_rates)
+        if fx_rate is None:
+            continue
         value_now = shares * price * fx_rate
         value_prev = shares * prev * fx_rate
         abs_change = value_now - value_prev
@@ -291,17 +299,6 @@ def compute_totals(positions: List[Dict[str, Any]], quotes: Dict[str, Dict[str, 
         for pair, rate in fx.items():
             print(f"{pair[0]}/{pair[1]}: {rate}", file=sys.stderr)
 
-    def rate(from_ccy: str, to_ccy: str) -> float:
-        from_ccy = from_ccy.upper()
-        to_ccy = to_ccy.upper()
-        if from_ccy == to_ccy:
-            return 1.0
-        r = fx.get((from_ccy, to_ccy))
-        try:
-            return float(r) if r not in (None, 0) else 1.0
-        except Exception:
-            return 1.0
-
     total_now = 0.0
     total_prev = 0.0
     missing: List[str] = []
@@ -331,7 +328,12 @@ def compute_totals(positions: List[Dict[str, Any]], quotes: Dict[str, Dict[str, 
         except Exception:
             missing.append(sym)
             continue
-        r = rate(cur, base_currency)
+        r = resolve_fx_rate(cur, base_currency, fx)
+        if r is None:
+            missing.append(f"{sym} ({cur}/{base_currency})")
+            if debug:
+                print(f"{sym:<10} missing FX rate for {cur}/{base_currency}", file=sys.stderr)
+            continue
         position_value = shares * price * r
         
         if debug:
