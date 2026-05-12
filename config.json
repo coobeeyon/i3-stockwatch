@@ -1,10 +1,26 @@
 {
   "base_currency": "CAD",
   "positions": [
-    { "symbol": "CABA", "shares": 2816 },
-    { "symbol": "EBIT.TO", "shares": 787 },
-    { "symbol": "VUN.TO", "shares": 1307 },
-    { "symbol": "GOOG", "shares": 193 }
+    {
+      "symbol": "CABA",
+      "shares": 2816
+    },
+    {
+      "symbol": "EBIT.TO",
+      "shares": 787
+    },
+    {
+      "symbol": "VUN.TO",
+      "shares": 1307
+    },
+    {
+      "symbol": "GOOG",
+      "shares": 193
+    },
+    {
+      "symbol": "XEF.TO",
+      "shares": 2205
+    }
   ],
   "display": {
     "cycle": true,
